@@ -1,6 +1,7 @@
 name: Mac build
 
 on:
+  workflow_call:
   release:
     types: [published]
   workflow_dispatch:
@@ -10,7 +11,12 @@ permissions:
 
 jobs:
   build:
+    if: >-
+      github.event_name != 'release' || github.ref_name != 'v1.7.13' ||
+      !contains(github.event.release.assets.*.name, 'Eclipse-Video-1.7.13-mac-arm64.zip') ||
+      !contains(github.event.release.assets.*.name, 'Eclipse-Video-1.7.13-mac-intel.zip')
     strategy:
+      fail-fast: false
       matrix:
         include:
           - runner: macos-15
@@ -32,7 +38,10 @@ jobs:
 
       - name: Version
         id: version
-        run: echo "value=$(python -c "import re;print(re.search(r\"VERSION = '([^']+)'\", open('app.py').read())[1])")" >> "$GITHUB_OUTPUT"
+        run: |
+          version=$(python -c "import re;print(re.search(r\"VERSION = '([^']+)'\", open('app.py', encoding='utf-8').read())[1])")
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then test "$GITHUB_REF_NAME" = "v$version"; fi
+          echo "value=$version" >> "$GITHUB_OUTPUT"
 
       - name: Icon
         run: |
@@ -55,7 +64,12 @@ jobs:
           plutil -replace CFBundleShortVersionString -string "${{ steps.version.outputs.value }}" "dist/Eclipse Video.app/Contents/Info.plist"
           plutil -replace NSHighResolutionCapable -bool true "dist/Eclipse Video.app/Contents/Info.plist"
           codesign --force --deep --sign - "dist/Eclipse Video.app"
+          codesign --verify --deep --strict "dist/Eclipse Video.app"
+          arch="${{ matrix.arch }}"
+          if [[ "$arch" == intel ]]; then arch=x86_64; fi
+          lipo "dist/Eclipse Video.app/Contents/MacOS/Eclipse Video" -verify_arch "$arch"
           ditto -c -k --keepParent "dist/Eclipse Video.app" "Eclipse-Video-${{ steps.version.outputs.value }}-mac-${{ matrix.arch }}.zip"
+          unzip -tq "Eclipse-Video-${{ steps.version.outputs.value }}-mac-${{ matrix.arch }}.zip"
 
       - name: Smoke test
         run: |
@@ -68,7 +82,8 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: mac-${{ matrix.arch }}
-          path: Eclipse-Video-*.zip
+          path: Eclipse-Video-${{ steps.version.outputs.value }}-mac-${{ matrix.arch }}.zip
+          if-no-files-found: error
 
       - uses: softprops/action-gh-release@v2
         if: github.event_name == 'release'

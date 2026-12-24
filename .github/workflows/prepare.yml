@@ -1,0 +1,67 @@
+name: Publish Eclipse Video 1.7.13
+
+on:
+  push:
+    tags: [v1.7.13]
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency: eclipse-video-1.7.13
+
+jobs:
+  windows:
+    if: github.repository == 'riftkuro/eclipse-video' && github.event.created && !github.event.deleted
+    uses: ./.github/workflows/windows.yml
+  mac:
+    if: github.repository == 'riftkuro/eclipse-video' && github.event.created && !github.event.deleted
+    uses: ./.github/workflows/mac.yml
+  release:
+    needs: [windows, mac]
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Collect and check the three downloads
+        shell: bash
+        run: |
+          set -euo pipefail
+          for platform in windows mac-arm64 mac-intel; do
+            gh run download "$GITHUB_RUN_ID" --name "$platform" --dir files
+          done
+          cd files
+          test -s Eclipse-Video-1.7.13-Installer.exe
+          test -s Eclipse-Video-1.7.13-mac-arm64.zip
+          test -s Eclipse-Video-1.7.13-mac-intel.zip
+          test "$(find . -type f | wc -l)" -eq 3
+      - name: Stage and verify the release
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO/git/ref/tags/v1.7.13" --jq .object.sha)" = "$GITHUB_SHA"
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = v1.7.12
+          gh release create v1.7.13 files/Eclipse-Video-1.7.13-* --draft --verify-tag \
+            --title 'Eclipse Video v1.7.13' --notes 'Should fix sync issues and delays when playing or pausing!'
+          id=$(gh release view v1.7.13 --json databaseId --jq .databaseId)
+          gh api "repos/$GH_REPO/releases/$id" > release.json
+          python3 -I - <<'PY'
+          import hashlib, json, pathlib
+          release = json.loads(pathlib.Path("release.json").read_text())
+          assert release["draft"] and not release["prerelease"]
+          assert release["tag_name"] == "v1.7.13" and release["name"] == "Eclipse Video v1.7.13"
+          expected = {p.name: "sha256:" + hashlib.sha256(p.read_bytes()).hexdigest()
+                      for p in pathlib.Path("files").iterdir()}
+          assets = release["assets"]
+          assert len(assets) == 3 and all(a["state"] == "uploaded" and a["size"] > 0 for a in assets)
+          assert {a["name"]: a["digest"] for a in assets} == expected
+          print(release["html_url"])
+          PY
+      - name: Publish all three downloads
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO/git/ref/tags/v1.7.13" --jq .object.sha)" = "$GITHUB_SHA"
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = v1.7.12
+          gh release edit v1.7.13 --draft=false --latest
