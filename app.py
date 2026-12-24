@@ -294,6 +294,9 @@ class Player(QMainWindow):
         self.last_correction = 0.0
         self.last_target = 0.0
         self.last_drift = 0.0
+        self.rate_trim = 0.0
+        self.rate_samples = []
+        self.rate_since = 0.0
         self.drift_since = None
         self.pending_seek = False
         self.latest = None
@@ -1019,6 +1022,8 @@ class Player(QMainWindow):
 
     def options_changed(self):
         if hasattr(self, 'speed'):
+            self.rate_samples.clear()
+            self.rate_trim = 0.0
             self.media.setPlaybackRate(self.speed.value())
             if self.following():
                 self.pending_seek = True
@@ -1033,6 +1038,7 @@ class Player(QMainWindow):
         self.control = None
         self.deadline = None
         self.media.pause()
+        self.reset_rate()
         self.save()
 
     def set_pinned(self, enabled):
@@ -1318,6 +1324,39 @@ class Player(QMainWindow):
         except Exception as error:
             self.media_error = f'sync error: {error}'
 
+    def reset_rate(self):
+        self.rate_samples.clear()
+        if self.rate_trim:
+            self.rate_trim = 0.0
+            self.media.setPlaybackRate(self.speed.value())
+
+    def track_rate(self, now, speed):
+        drift = self.last_drift / speed
+        if now-self.last_correction < 1 or abs(drift) > 350:
+            self.reset_rate()
+            return
+        if not self.rate_samples or now-self.rate_since > 1.5:
+            self.rate_samples.clear()
+            self.rate_since = now
+        self.rate_samples.append(drift)
+        if now-self.rate_since < 1:
+            return
+        average = sum(self.rate_samples) / len(self.rate_samples)
+        enough = len(self.rate_samples) >= 12
+        self.rate_samples.clear()
+        if not enough:
+            return
+        trim = self.rate_trim
+        if average < -40:
+            trim = -.01
+        elif average > 60:
+            trim = .01
+        elif (trim < 0 and average > -10) or (trim > 0 and average < 25):
+            trim = 0.0
+        if trim != self.rate_trim:
+            self.rate_trim = trim
+            self.media.setPlaybackRate(speed * (1 + trim))
+
     def step_clock(self):
         now = time.perf_counter()
         linked = self.following()
@@ -1345,8 +1384,10 @@ class Player(QMainWindow):
             self.control = None
         self.refresh_play_label()
         if not linked or not self.prepared or self.arm_request or self.control or self.seek.isSliderDown():
+            self.reset_rate()
             return
         if self.deadline is not None:
+            self.reset_rate()
             pre_roll = 0 if self.media.hasAudio() else self.startup_ms/1000
             if not self.media.isPlaying() and now >= self.deadline-pre_roll:
                 self.media.setPlaybackRate(self.speed.value())
@@ -1367,6 +1408,7 @@ class Player(QMainWindow):
         target = min(self.media.duration(), max(0, target))
         if not state['playing'] or target <= 0 or target >= self.media.duration():
             self.media.pause()
+            self.reset_rate()
             if abs(self.media.position()-target) > .5:
                 self.media.setPosition(round(target))
             self.last_target = target
@@ -1392,6 +1434,7 @@ class Player(QMainWindow):
             self.media.setPosition(round(target))
             self.last_correction = now
             self.drift_since = None
+        self.track_rate(now, self.speed.value())
         self.last_target = target
 
     def closeEvent(self, event):

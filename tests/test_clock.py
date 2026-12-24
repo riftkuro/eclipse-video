@@ -88,3 +88,34 @@ class ClockTests(unittest.TestCase):
             p.finish_arm(time.perf_counter())
             self.assertTrue(request.done.is_set())
             self.assertTrue(request.result['ready'])
+
+    def test_rate_follows_sustained_clock_error(self):
+        p = self.p
+        p.speed.setValue(1.5)
+        p.sync.setChecked(True)
+        with patch.object(p.media, 'setPlaybackRate') as rate, patch.object(p.media, 'setPosition') as seek:
+            for i in range(180):
+                p.last_drift = -120 if i % 2 else 120
+                p.track_rate(10+i/100, 1.5)
+            rate.assert_not_called()
+            for i in range(230):
+                p.last_drift = -120
+                p.track_rate(12+i/100, 1.5)
+            rate.assert_called_once_with(1.5 * .99)
+            self.assertEqual(p.speed.value(), 1.5)
+            p.sync.setChecked(False)
+            rate.assert_called_with(1.5)
+            seek.assert_not_called()
+
+    def test_rate_returns_to_normal(self):
+        p = self.p
+        with patch.object(p.media, 'setPlaybackRate') as rate:
+            for i in range(110):
+                p.last_drift = 90
+                p.track_rate(20+i/100, 1)
+            rate.assert_called_once_with(1.01)
+            for i in range(220):
+                p.last_drift = 5
+                p.track_rate(22+i/100, 1)
+            rate.assert_called_with(1)
+            self.assertEqual(rate.call_count, 2)
