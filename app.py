@@ -15,7 +15,7 @@ from sync import finite, palette, target_ms, recovery_due
 from updater import Updater
 from audio_ready import AudioReady
 
-VERSION = '1.7.12'
+VERSION = '1.7.13'
 SESSION_TIMEOUT = 10.0
 
 ROOT = Path(__file__).resolve().parent
@@ -1019,10 +1019,16 @@ class Player(QMainWindow):
     def options_changed(self):
         if hasattr(self, 'speed'):
             self.media.setPlaybackRate(self.speed.value())
+            if self.following():
+                self.pending_seek = True
             self.last_correction = 0
             self.save()
 
     def sync_changed(self):
+        if self.arm_request:
+            self.arm_request.finish({'error': 'sync changed'})
+            self.arm_request = None
+        self.pending_seek = self.sync.isChecked()
         self.control = None
         self.deadline = None
         self.media.pause()
@@ -1187,7 +1193,8 @@ class Player(QMainWindow):
             self.remote = None
             self.control = None
             self.deadline = None
-            self.media.pause()
+            if self.sync.isChecked():
+                self.media.pause()
             if self.arm_request:
                 self.arm_request.finish({'error': 'session changed'})
                 self.arm_request = None
@@ -1205,8 +1212,12 @@ class Player(QMainWindow):
             self.control = None
         if 'theme' in data:
             self.apply_theme(data['theme'])
+        if self.arm_request and action in {'stop', 'disconnect'}:
+            self.arm_request.finish({'error': 'superseded'})
+            self.arm_request = None
         if action == 'disconnect':
-            self.media.pause()
+            if self.sync.isChecked():
+                self.media.pause()
             self.deadline = None
             self.remote = None
             self.owner = None
@@ -1216,7 +1227,7 @@ class Player(QMainWindow):
         if action in {'state', 'arm', 'start', 'stop'}:
             state = {'position': finite(data.get('position'), 0, 0, 86400), 'at': finite(data.get('at'), now, now-60, now+5),
                      'playing': bool(data.get('playing', False)), 'preparing': bool(data.get('preparing', False)), 'fps': finite(data.get('fps'), 60, 1, 1000),
-                     'loop': bool(data.get('loop')), 'endTime': finite(data.get('endTime'), 0, 0, 86400),
+                     'loop': bool(data.get('loop')), 'startTime': finite(data.get('startTime'), 0, 0, 86400), 'endTime': finite(data.get('endTime'), 0, 0, 86400),
                      'controllable': bool(data.get('controllable', True))}
             if action in {'arm', 'stop'}:
                 state['playing'] = False
@@ -1226,10 +1237,10 @@ class Player(QMainWindow):
                 old = target_ms(previous, now, self.speed.value(), -self.offset.value())
                 new = target_ms(state, now, self.speed.value(), -self.offset.value())
                 delta = abs(new-old)
-                cycle = state['endTime']*1000*self.speed.value()
+                cycle = (state['endTime']-state['startTime'])*1000*self.speed.value()
                 if state['loop'] and cycle > 0:
                     delta = min(delta % cycle, cycle-delta % cycle)
-                if delta > max(200, 3000/state['fps']):
+                if delta > max(80, 2000/state['fps'])*self.speed.value():
                     self.pending_seek = True
             self.remote = state
             self.refresh_play_label()
@@ -1241,7 +1252,14 @@ class Player(QMainWindow):
         if action == 'stop':
             self.deadline = None
             self.pending_seek = False
-            self.media.pause()
+            if self.sync.isChecked():
+                self.media.pause()
+            if self.sync.isChecked() and self.prepared:
+                target = min(self.media.duration(), max(0, target_ms(self.remote, now, self.speed.value(), -self.offset.value())))
+                if abs(self.media.position()-target) > .5:
+                    self.media.setPosition(round(target))
+                self.last_target = target
+                self.last_drift = 0.0
         if action == 'arm' and self.sync.isChecked() and self.prepared:
             self.deadline = None
             self.pending_seek = False
@@ -1269,6 +1287,7 @@ class Player(QMainWindow):
             target = min(self.media.duration(), max(0, target_ms(self.remote, now, self.speed.value(), -self.offset.value())))
             if abs(self.media.position()-target) > .5:
                 self.media.setPosition(round(target))
+            self.last_target = target
             self.scheduled_at = self.deadline
             self.played_at = None
             self.first_frame_at = None
@@ -1307,7 +1326,8 @@ class Player(QMainWindow):
             self.remote = None
             self.owner = None
             self.control = None
-            self.media.pause()
+            if self.sync.isChecked():
+                self.media.pause()
             self.save()
         self.set_connected(bool(self.owner))
         self.filename.setToolTip(self.bridge.error or self.media_error or (str(self.media_path) if self.media_path else 'No video'))
@@ -1349,7 +1369,8 @@ class Player(QMainWindow):
             self.pending_seek = False
             self.drift_since = None
             return
-        wrapped = state['loop'] and target < self.last_target-200
+        period = (state['endTime'] - state.get('startTime', 0)) * 1000 * self.speed.value()
+        wrapped = state['loop'] and period > 0 and self.last_target-target > min(200, period/2)
         if self.pending_seek or wrapped:
             self.media.setPosition(round(target))
             self.last_correction = now
@@ -1401,9 +1422,12 @@ def main():
     args.add_argument('--diagnostics', type=Path)
     options = args.parse_args()
     options.settings.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = options.settings.parent/f'.player-{options.port}.lock'
+    if lock_path.exists() and activate_existing(options.port):
+        return 0
     app = QApplication(sys.argv)
     app.setApplicationName('Eclipse Video')
-    lock = QLockFile(str(options.settings.parent/f'.player-{options.port}.lock'))
+    lock = QLockFile(str(lock_path))
     if not lock.tryLock(0):
         if not activate_existing(options.port):
             from PySide6.QtWidgets import QMessageBox

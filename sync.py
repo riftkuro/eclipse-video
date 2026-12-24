@@ -14,8 +14,9 @@ def target_ms(state, now, speed=1.0, offset=0):
     if state.get('playing'):
         position += max(0, now - state['at'])
         end = state.get('endTime', 0)
-        if state.get('loop') and end > 0:
-            position %= end
+        start = state.get('startTime', 0)
+        if state.get('loop') and end > start and position >= end:
+            position = start + (position-start) % (end-start)
         elif end > 0:
             position = min(position, end)
     return position * 1000 * speed + offset

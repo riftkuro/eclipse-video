@@ -13,7 +13,7 @@ jobs:
     strategy:
       matrix:
         include:
-          - runner: macos-14
+          - runner: macos-15
             arch: arm64
           - runner: macos-15-intel
             arch: intel
@@ -50,6 +50,7 @@ jobs:
             --icon build/eclipse.icns \
             --osx-bundle-identifier riftkuro.EclipseVideo \
             --add-data "assets:assets" \
+            --add-data "THIRD-PARTY-NOTICES.txt:." \
             app.py
           plutil -replace CFBundleShortVersionString -string "${{ steps.version.outputs.value }}" "dist/Eclipse Video.app/Contents/Info.plist"
           plutil -replace NSHighResolutionCapable -bool true "dist/Eclipse Video.app/Contents/Info.plist"
