@@ -287,7 +287,7 @@ class Player(QMainWindow):
         self.deadline = None
         self.arm_request = None
         self.arm_until = 0
-        self.frame_ms = 0.0
+        self.frame_ms = self.frame_end_ms = 0.0
         self.frame_received = 0.0
         self.startup_ms = finite(self.settings.get('startupMs'), 40, 0, 150)
         self.displayed_ms = 0.0
@@ -833,7 +833,7 @@ class Player(QMainWindow):
         self.media_path = path
         self.prepared = False
         self.media_error = ''
-        self.frame_ms = self.displayed_ms = self.last_target = self.last_drift = 0.0
+        self.frame_ms = self.frame_end_ms = self.displayed_ms = self.last_target = self.last_drift = 0.0
         self.drift_since = None
         self.frame_received = 0.0
         self.pending_seek = False
@@ -873,6 +873,7 @@ class Player(QMainWindow):
         if not frame.isValid():
             return
         self.frame_ms = frame.startTime()/1000 if frame.startTime() >= 0 else self.media.position()
+        self.frame_end_ms = frame.endTime()/1000
         self.frame_received = time.perf_counter()
         if self.played_at and not self.first_frame_at:
             self.first_frame_at = self.frame_received
@@ -1300,8 +1301,11 @@ class Player(QMainWindow):
             return
         video_fps = float(self.media.metaData().value(QMediaMetaData.Key.VideoFrameRate) or 30)
         tolerance = max(1000/video_fps, 1000/(self.remote or {}).get('fps', 30))+2
-        position = self.frame_ms if self.media.hasVideo() else self.media.position()
+        has_video = self.media.hasVideo()
+        position = self.frame_ms if has_video else self.media.position()
         ready = abs(position-self.arm_target) <= tolerance
+        if has_video and position <= self.arm_target < self.frame_end_ms:
+            ready = True
         if ready or now >= self.arm_until:
             request, self.arm_request = self.arm_request, None
             result = self.snapshot()

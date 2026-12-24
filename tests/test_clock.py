@@ -74,3 +74,17 @@ class ClockTests(unittest.TestCase):
         p = self.p
         p.open_video(Path(self.p.settings_path).parent / 'missing.mp4')
         self.assertFalse(p.prepared)
+
+    def test_variable_frame_duration(self):
+        p = self.p
+        p.frame_ms, p.frame_end_ms = 7950, 8005
+        p.arm_until = time.perf_counter() + 1
+        p.arm_request = request = Request({})
+        with patch.object(p.media, 'hasVideo', return_value=True):
+            p.arm_target = 8006
+            p.finish_arm(time.perf_counter())
+            self.assertFalse(request.done.is_set())
+            p.arm_target = 8000
+            p.finish_arm(time.perf_counter())
+            self.assertTrue(request.done.is_set())
+            self.assertTrue(request.result['ready'])
